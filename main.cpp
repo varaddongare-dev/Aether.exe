@@ -19,6 +19,7 @@ extern MysteryDatabase storyDB;
 
 // Post-processing shader
 static Shader postProcessShader;
+static RenderTexture2D sceneTarget{};
 static bool usePostProcess = true;
 static bool shaderLoaded = false;
 static const char* shaderLoadStage = "QUEUED";
@@ -275,10 +276,6 @@ int main() {
                     shaderLoadStage = "BINDING UNIFORMS...";
                     float exposureVal = 1.15f;
                     SetShaderValue(postProcessShader, GetShaderLocation(postProcessShader, "exposure"), &exposureVal, SHADER_UNIFORM_FLOAT);
-                    float topColor[3] = { 0.08f, 0.18f, 0.22f };
-                    SetShaderValue(postProcessShader, GetShaderLocation(postProcessShader, "topColor"), topColor, SHADER_UNIFORM_VEC3);
-                    float bottomColor[3] = { 0.02f, 0.06f, 0.08f };
-                    SetShaderValue(postProcessShader, GetShaderLocation(postProcessShader, "bottomColor"), bottomColor, SHADER_UNIFORM_VEC3);
                     shaderLoadStageIndex = 2;
                 }
                 else if (!shaderLoaded && shaderLoadStageIndex == 2 && shaderLoadProgress >= 0.75f) {
@@ -514,30 +511,30 @@ int main() {
             // Render menu/UI in 2D screen space using Raylib default DrawText font.
             RenderInEngineMenus(activeState, systemConfig, menuHoverIndex, currentWidth, currentHeight);
         }
-        else if (activeState == STATE_GAMEPLAY) {
-            // Apply post-processing shader if enabled
+        else if (activeState == STATE_GAMEPLAY || activeState == STATE_PAUSED) {
+            if (usePostProcess && (sceneTarget.texture.width != currentWidth || sceneTarget.texture.height != currentHeight)) {
+                if (sceneTarget.id) UnloadRenderTexture(sceneTarget);
+                sceneTarget = LoadRenderTexture(currentWidth, currentHeight);
+                if (!IsRenderTextureValid(sceneTarget)) usePostProcess = false;
+            }
+            if (usePostProcess) BeginTextureMode(sceneTarget);
+            Render3DWorld(playerFPSCamera, trackingVitals);
             if (usePostProcess) {
-                ApplyWeatherToPostProcessShader(postProcessShader);
+                EndTextureMode();
                 BeginShaderMode(postProcessShader);
-                Render3DWorld(playerFPSCamera, trackingVitals);
-                Draw2DHeadsUpDisplay(trackingVitals, currentWidth, currentHeight);
+                DrawTextureRec(sceneTarget.texture, { 0, 0, (float)currentWidth, -(float)currentHeight }, { 0, 0 }, WHITE);
                 EndShaderMode();
             }
-            else {
-                Render3DWorld(playerFPSCamera, trackingVitals);
-                Draw2DHeadsUpDisplay(trackingVitals, currentWidth, currentHeight);
-            }
-        }
-        else if (activeState == STATE_PAUSED) {
-            // Keep the gameplay snapshot environment locked underneath the bright pause panel
-            Render3DWorld(playerFPSCamera, trackingVitals);
-            RenderInEngineMenus(activeState, systemConfig, menuHoverIndex, currentWidth, currentHeight);
+            if (activeState == STATE_GAMEPLAY) Draw2DHeadsUpDisplay(trackingVitals, currentWidth, currentHeight);
+            else RenderInEngineMenus(activeState, systemConfig, menuHoverIndex, currentWidth, currentHeight);
         }
         else if (activeState == STATE_CREDITS) {
             DrawEndCredits(currentWidth, currentHeight);
         }
         EndDrawing();
     }
+
+    if (sceneTarget.id) UnloadRenderTexture(sceneTarget);
 
     // Cleanup shader (only if it was actually loaded during boot)
     if (shaderLoaded && IsShaderValid(postProcessShader)) {

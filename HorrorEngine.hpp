@@ -88,7 +88,7 @@ struct StalkerEntity {
 
 struct BuildingEntity {
     Vector3 position;
-    float scaleHeight;
+    float scale;
     int modelIndex;   // which building model to draw
     float rotation;
 };
@@ -119,7 +119,5 @@ void Draw2DHeadsUpDisplay(const PlayerVitalMetrics& vitals, int screenW, int scr
 void DrawEndCredits(int screenW, int screenH);
 extern GameAssets fileSystemPaths;
 void UnloadEngineAudio();
-void ApplyWeatherToPostProcessShader(Shader shader);
-void ApplyWeatherToWorldShaders();
 
 #endif // HORROR_ENGINE_HPP

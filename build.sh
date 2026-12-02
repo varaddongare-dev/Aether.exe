@@ -10,7 +10,7 @@
 # Requirements:
 #   - g++ (x86_64-w64-mingw32, MSYS2 UCRT64)
 #   - raylib-6.0_win64_mingw-w64/ folder with include/ and lib/ next to this script
-#   - postprocess.frag + assets/ must stay next to Aether.exe at runtime
+#   - city.vert, city.frag, postprocess.frag and assets/ must stay next to Aether.exe at runtime
 #     (main.cpp loads them by relative path)
 #
 # Output: ./Aether.exe  (the only .exe produced; .o files are cleaned up)
@@ -73,4 +73,4 @@ fi
 echo "Build OK:"
 ls -lh Aether.exe
 file Aether.exe
-echo "Run it with:  ./Aether.exe   (keep assets/ and postprocess.frag next to it)"
+echo "Run it with:  ./Aether.exe   (keep assets/ and the three shader files next to it)"
