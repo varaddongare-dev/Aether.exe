@@ -2,10 +2,12 @@
 #define SYSTEM_OS_HPP
 
 #include <string>
+#include <vector>
 
 enum EngineState {
     STATE_BOOT_SEQUENCE,
     STATE_MAIN_MENU,
+    STATE_OPTIONS_MENU,
     STATE_GRAPHICS_CONFIG,
     STATE_GAMEPLAY,
     STATE_PAUSED,
@@ -13,15 +15,23 @@ enum EngineState {
 };
 
 struct GameConfig {
-    enum Difficulty { EASY, HARD };
+    enum Difficulty { EASY, MEDIUM, HARD };
     Difficulty selectedDifficulty = EASY;
     bool hasCompletedGameOnce = false;
+
+    bool subtitles = false;
+    int audioVolumeMenu = 50;      // 0..100 percentage
+    int audioVolumeChase = 50;     // 0..100 percentage
+    int audioVolumeSfx = 50;       // 0..100 percentage
 
     int fpsCap = 60;              
     bool vSync = true;            
     bool retroCRTFilter = true;   
     bool audioStaticNoise = true; 
     bool borderlessMode = false;
+
+    enum class WindowMode { WINDOWED, FULLSCREEN, BORDERLESS };
+    WindowMode windowMode = WindowMode::WINDOWED;
 
     
     enum class ResolutionMode { RES_640x480, RES_1024x768, RES_1280x720, RES_1920x1080 };
@@ -43,7 +53,20 @@ inline int GetTargetHeight(GameConfig::ResolutionMode res) {
 }
 
 void PlayMenuClick();
+void ToggleWindowMode(GameConfig::WindowMode mode);
+void SaveGameConfig(const GameConfig& config);
+void LoadGameConfig(GameConfig& config);
 void UpdateMenuState(EngineState& currentState, GameConfig& config, int& hoveredOption);
 void RenderInEngineMenus(EngineState currentState, const GameConfig& config, int hoveredOption, int screenW, int screenH);
+
+struct OptionsMenuItem {
+    std::string label;
+    std::string value;
+    bool isToggle;
+    int valueIndex;
+};
+
+std::string getResolutionString(GameConfig::ResolutionMode res);
+void RenderOptionsMenu(EngineState currentState, const GameConfig& config, int hoveredOption, int screenW, int screenH, const OptionsMenuItem items[], int itemCount);
 
 #endif 
