@@ -30,6 +30,9 @@ private:
 
 public:
     // In-game terminal hacking states
+    int phase=1;
+    bool testimony[4]={false,false,false,false};
+    bool routeDecoded=false;
     bool isHackingActive = false;
     std::string playerInputBuffer = "";
     int dynamicTries = 5;

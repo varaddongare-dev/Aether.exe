@@ -11,6 +11,7 @@ enum EngineState {
     STATE_GRAPHICS_CONFIG,
     STATE_GAMEPLAY,
     STATE_PAUSED,
+    STATE_EXIT,
     STATE_CREDITS
 };
 
@@ -54,7 +55,7 @@ inline int GetTargetHeight(GameConfig::ResolutionMode res) {
 
 void PlayMenuClick();
 void ToggleWindowMode(GameConfig::WindowMode mode);
-void SaveGameConfig(const GameConfig& config);
+bool SaveGameConfig(const GameConfig& config);
 void LoadGameConfig(GameConfig& config);
 void UpdateMenuState(EngineState& currentState, GameConfig& config, int& hoveredOption);
 void RenderInEngineMenus(EngineState currentState, const GameConfig& config, int hoveredOption, int screenW, int screenH);

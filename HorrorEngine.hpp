@@ -2,7 +2,9 @@
 #define HORROR_ENGINE_HPP
 
 // Build mode flag: 1 = developer mode, 0 = strict demo build.
+#ifndef DEV_BUILD
 #define DEV_BUILD 1
+#endif
 
 #include "raylib.h"
 #include <vector>
@@ -109,6 +111,12 @@ struct Pedestrian {
     float wanderInterval;
     float speed;
     int modelIndex;   // which pedestrian model to draw
+    float gaitTime = 0.0f;
+    float heading = 0.0f;
+    bool fleeing = false;
+    float stamina = 100;
+    float activityTimer = 0;
+    int activity = 0;
 };
 using PedestrianEntity = Pedestrian;
 
@@ -119,5 +127,7 @@ void Draw2DHeadsUpDisplay(const PlayerVitalMetrics& vitals, int screenW, int scr
 void DrawEndCredits(int screenW, int screenH);
 extern GameAssets fileSystemPaths;
 void UnloadEngineAudio();
+void SetGameplayAudioActive(bool active);
+void PrepareValidationView(Camera3D& camera, int view);
 
 #endif // HORROR_ENGINE_HPP

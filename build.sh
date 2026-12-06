@@ -10,8 +10,8 @@
 # Requirements:
 #   - g++ (x86_64-w64-mingw32, MSYS2 UCRT64)
 #   - raylib-6.0_win64_mingw-w64/ folder with include/ and lib/ next to this script
-#   - city.vert, city.frag, postprocess.frag and assets/ must stay next to Aether.exe at runtime
-#     (main.cpp loads them by relative path)
+#   - Python 3 packages assets and shaders into the executable.
+#     At runtime they are streamed to a versioned temporary cache.
 #
 # Output: ./Aether.exe  (the only .exe produced; .o files are cleaned up)
 
@@ -41,19 +41,22 @@ if [[ ! -f "$RAYLIB_DIR/include/raylib.h" || ! -f "$RAYLIB_DIR/lib/libraylib.a" 
 fi
 
 # --- clean previous build artifacts ----------------------------------------
-rm -f *.o Aether.exe
+rm -f *.o
 
 # --- compile + link (single step) -------------------------------------------
 # Library order matters: archives must come after the objects that use them,
 # and the Windows system libraries go last, before -mwindows.
 echo "Building Aether.exe..."
-g++ -std=c++17 \
+g++ -std=c++17 -O2 \
     main.cpp HorrorEngine.cpp MysteryDatabase.cpp SystemOS.cpp \
-    -o Aether.exe \
+    -o Aether.build.exe \
     -I"$RAYLIB_DIR/include" \
     -L"$RAYLIB_DIR/lib" \
     -lraylib -lopengl32 -lgdi32 -lwinmm -lole32 \
     -mwindows -static
+
+python package_game.py Aether.build.exe
+mv -f Aether.build.exe Aether.exe
 
 # --- clean intermediates + verify -------------------------------------------
 rm -f *.o
@@ -73,4 +76,4 @@ fi
 echo "Build OK:"
 ls -lh Aether.exe
 file Aether.exe
-echo "Run it with:  ./Aether.exe   (keep assets/ and the three shader files next to it)"
+echo "Run it with:  ./Aether.exe   (assets are embedded)"

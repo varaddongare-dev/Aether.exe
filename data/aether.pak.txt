@@ -1,0 +1,1 @@
+do not print asssets in this folder! this is strictly for compressing and packing the game for future!. using .pak files!

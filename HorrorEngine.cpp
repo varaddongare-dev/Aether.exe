@@ -7,6 +7,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <algorithm>
+#include <cstring>
+#include <set>
+#include "GameUI.hpp"
 GameAssets fileSystemPaths;
 
 // Diverse building model tracking (loaded from multiple assets)
@@ -22,6 +25,7 @@ static std::vector<Model> pedestrianModels;
 static std::vector<bool> pedestrianModelsLoaded;
 static std::vector<float> pedestrianBaseHeights;
 static std::vector<float> pedestrianGroundOffsets;
+static Camera3D hudCamera{};
 
 // Diverse vehicle model tracking (loaded from multiple assets)
 static std::vector<Model> vehicleModels;
@@ -42,18 +46,12 @@ static const char* BUILDING_MODEL_PATHS[] = {
 };
 static const int TOTAL_BUILDING_MODEL_TYPES = (int)(sizeof(BUILDING_MODEL_PATHS) / sizeof(BUILDING_MODEL_PATHS[0]));
 
-static const char* PEDESTRIAN_MODEL_PATHS[] = {
-    "assets/models/Business Man.glb",
-    "assets/models/Man.glb",
-    "assets/models/Woman.glb",
-    "assets/models/Worker.glb",
-    "assets/models/Punk.glb",
-    "assets/models/Suit.glb",
-    "assets/models/Casual Character.glb"
-};
-static const int TOTAL_PEDESTRIAN_MODEL_TYPES = (int)(sizeof(PEDESTRIAN_MODEL_PATHS) / sizeof(PEDESTRIAN_MODEL_PATHS[0]));
+static const int TOTAL_PEDESTRIAN_MODEL_TYPES = 7;
 
 static const char* VEHICLE_MODEL_PATHS[] = {
+    "assets/models/CAR Model.glb",
+    "assets/models/1994 Nissan 180MX.glb",
+    "assets/models/2015 Dodge Challenger.glb",
     "assets/models/Car.glb",
     "assets/models/Police Car.glb",
     "assets/models/SUV.glb",
@@ -81,6 +79,22 @@ static const PropResource PROP_RESOURCES[] = {
 };
 static const int TOTAL_PROP_MODEL_TYPES = sizeof(PROP_RESOURCES) / sizeof(PROP_RESOURCES[0]);
 
+static Sound effects[6]{};
+static float footstepsClock=0, panicCooldown=0, huntCooldown=0, investigationTime=0, finalTime=0;
+static int casualties=0;
+static const char* acts[]={"I / The First Bark Carvings","II / Dead Frequencies","III / The Mirror in the Fog","IV / Last Light Before Dawn"};
+static bool effectsActive=true;
+static void SpatialEffect(int index,Vector3 source,Vector3 listener) {
+    if(!effectsActive || !effects[index].frameCount) return;
+    float distance=Vector3Distance(source,listener);
+    if(distance>65) return;
+    SetSoundVolume(effects[index],Clamp(1-distance/65,0,1));
+    PlaySound(effects[index]);
+}
+void SetGameplayAudioActive(bool active) {
+    effectsActive=active;
+    if(!active) for(auto& sound:effects) if(sound.frameCount) StopSound(sound);
+}
 static Sound bgDrone;
 static Sound ghostWarning;
 
@@ -131,7 +145,7 @@ static const WeatherPreset WEATHER_PRESETS[WEATHER_COUNT] = {
 };
 static int currentWeather = WEATHER_NIGHT;
 static float weatherTimer = 0.0f;
-static const float WEATHER_AUTO_INTERVAL = 30.0f; // seconds before auto-shift
+static const float WEATHER_AUTO_INTERVAL = 240.0f; // seconds before auto-shift
 static Color skyTint = { 200, 210, 255, 255 };
 static Color skyTintTarget = { 200, 210, 255, 255 };
 static Color sceneBackground = { 6, 10, 8, 255 };
@@ -256,6 +270,12 @@ static float treeGroundOffsets[3] = { 0.0f, 0.0f, 0.0f };
 // axis onto the camera forward vector when building the transform matrix.
 static Model gunModel;
 static bool gunLoaded = false;
+static float stamina=100, shotTimer=0, stunTimer=0, attackTimer=0;
+static bool exhausted=false;
+static int ammo=12, attackVictim=-2;
+static bool attackHit=false;
+static float reloadTimer=0;
+
 static float gunScale = 1.0f;
 static int gunLongestAxis = 2; // 0=X, 1=Y, 2=Z (measured at load)
 
@@ -296,7 +316,7 @@ struct PropEntity {
 static std::vector<PropEntity> worldProps;
 
 static float RandomizeSpawnThreshold() {
-    return 300.0f + static_cast<float>(rand() % 1201);
+    return 35.0f + static_cast<float>(rand() % 26);
 }
 
 // --- First-person player camera/movement state (GAMEPLAY only) ---
@@ -342,9 +362,24 @@ static void PrepareCityGraphics();
 
 void Initialize3DViewport(Camera3D& firstPersonCamera) {
     DisableCursor();
+    effectsActive=true; casualties=0; investigationTime=finalTime=0;
+    footstepsClock=panicCooldown=huntCooldown=0;
+    const char* primary[]={"scream_man.wav","scream_women.wav","killer_scream.wav","gunshot.wav","normal_footsteps.wav","running_footsteps.wav"};
+    const char* fallback[]={"man_scream.wav","scream_women.wav","killer_scream.wav","gunshot_scifi.wav","footsteps_normal.wav","running_footsteps.wav"};
+    for(int i=0;i<6;++i) {
+        std::string path=std::string("assets/audio/")+primary[i];
+        if(!FileExists(path.c_str())) path=std::string("assets/audio/")+fallback[i];
+        effects[i]=LoadSound(path.c_str());
+    }
+    exhausted=false; currentWeather=WEATHER_NIGHT;
+    stamina=100; ammo=12; shotTimer=stunTimer=attackTimer=reloadTimer=0; attackVictim=-2;
+    cluesCollected = investigationProgress = 0;
+    clueMessageTimer = 0;
+    killerForcePlayerTarget = false;
+    dialogueActive = false;
 
-    firstPersonCamera.position = (Vector3){ 2.0f, 2.0f, 3.0f };
-    firstPersonCamera.target = (Vector3){ 2.0f, 2.0f, 4.0f };
+    firstPersonCamera.position = (Vector3){ 2.0f, 1.58f, 3.0f };
+    firstPersonCamera.target = (Vector3){ 2.0f, 1.58f, 4.0f };
     firstPersonCamera.up = (Vector3){ 0.0f, 1.0f, 0.0f };
     firstPersonCamera.fovy = 65.0f;
     firstPersonCamera.projection = CAMERA_PERSPECTIVE;
@@ -504,48 +539,12 @@ void Initialize3DViewport(Camera3D& firstPersonCamera) {
         }
     }
 
-    // --- PEDESTRIAN GLB MODELS: load diverse character models, verify and measure each one ---
-    // Safe resource handling: unload any previously loaded models before (re)loading.
-    for (size_t i = 0; i < pedestrianModels.size(); i++) {
-        if (i < pedestrianModelsLoaded.size() && pedestrianModelsLoaded[i]) {
-            UnloadModel(pedestrianModels[i]);
-        }
-    }
+    // Articulated low-poly witnesses share immediate-mode geometry: no per-NPC model/animation allocations.
     pedestrianModels.clear();
-    pedestrianModelsLoaded.clear();
-    pedestrianBaseHeights.clear();
-    pedestrianGroundOffsets.clear();
+    pedestrianModelsLoaded.assign(TOTAL_PEDESTRIAN_MODEL_TYPES,true);
+    pedestrianBaseHeights.assign(TOTAL_PEDESTRIAN_MODEL_TYPES,1.8f);
+    pedestrianGroundOffsets.assign(TOTAL_PEDESTRIAN_MODEL_TYPES,0.0f);
     worldPedestrians.clear();
-    pedestrianGroundOffsets.clear();
-    pedestrianModels.resize(TOTAL_PEDESTRIAN_MODEL_TYPES);
-    pedestrianModelsLoaded.assign(TOTAL_PEDESTRIAN_MODEL_TYPES, false);
-    pedestrianBaseHeights.assign(TOTAL_PEDESTRIAN_MODEL_TYPES, 1.8f);
-    pedestrianGroundOffsets.assign(TOTAL_PEDESTRIAN_MODEL_TYPES, 0.0f);
-    {
-        for (int i = 0; i < TOTAL_PEDESTRIAN_MODEL_TYPES; i++) {
-            const char* pathM = PEDESTRIAN_MODEL_PATHS[i];
-            pedestrianModels[i] = LoadModel(pathM);
-            if (pedestrianModels[i].meshCount > 0) {
-                int tris = 0;
-                for (int m = 0; m < pedestrianModels[i].meshCount; m++) tris += pedestrianModels[i].meshes[m].triangleCount;
-                if (tris > 0) {
-                    BoundingBox bb = GetModelBoundingBox(pedestrianModels[i]);
-                    float h = bb.max.y - bb.min.y;
-                    if (h > 0.01f) {
-                        pedestrianBaseHeights[i] = h;
-                        pedestrianGroundOffsets[i] = -bb.min.y;
-                        pedestrianModelsLoaded[i] = true;
-                    } else {
-                        TraceLog(LOG_ERROR, "PEDESTRIAN MODEL %s loaded but has invalid bounding box height!", pathM);
-                    }
-                } else {
-                    TraceLog(LOG_ERROR, "PEDESTRIAN MODEL %s loaded but has zero triangles!", pathM);
-                }
-            } else {
-                TraceLog(LOG_ERROR, "PEDESTRIAN MODEL %s FAILED TO LOAD!", pathM);
-            }
-        }
-    }
 
     // --- VEHICLE GLB MODELS: load diverse vehicle models, verify and measure each one ---
     // Safe resource handling: unload any previously loaded models before (re)loading.
@@ -725,6 +724,7 @@ void Initialize3DViewport(Camera3D& firstPersonCamera) {
 
             // Keep pedestrians away from centre console
             if (sqrtf(px * px + pz * pz) < 10.0f) continue;
+            if (CollidesWithBuildingsAABB({px, 0, pz}, 0.5f)) continue;
             if (validPedestrianTypes.empty()) break;
 
             // Varied pedestrian models via modulo randomization over available loaded types
@@ -744,8 +744,8 @@ void Initialize3DViewport(Camera3D& firstPersonCamera) {
             std::vector<DialogueOption> pedOptions = {
                 { "[1] Seen anything unusual around the streets tonight?", "Just shadows moving fast near the corner buildings. Keep your head down, detective." },
                 { "[2] Know anything about marks or carvings near the trees?", "Some carved symbols on the bark... the killer leaves messages there. Check the trees." },
-                { "[3] Have you heard any rumors about this killer, Aether?", "They say he stalks people alone in the fog. Doesn't touch cops, but regular folks vanish." },
-                { "[4] Is the police department sending patrols out tonight?", "Radio is dead static. We're completely on our own out here." }
+                { "[3] Have you heard any rumors about this killer, Aether?", "Aether is taking revenge on everyone tied to the old case. He will kill anyone who uncovers his deeds." },
+                { "[4] Is the police department sending patrols out tonight?", "Recover the three pieces of evidence. Their numbers unlock his trap at the central console. Stop him there." }
             };
             worldPedestrians.push_back({ (Vector3){ px, 0.0f, pz }, pedVelocity, pedOptions, true, true, 0.0f, initialTarget, wanderInterval, speed, validModel });
         }
@@ -904,6 +904,7 @@ void Initialize3DViewport(Camera3D& firstPersonCamera) {
 void UpdateWeatherSystem(float dt, Vector3 cameraPos);
 
 void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vitals, const GameConfig& config) {
+    hudCamera = firstPersonCamera;
     // Abyss ambient stream update (gameplay only)
     if (abyssMusicLoaded) {
         UpdateMusicStream(abyssMusic);
@@ -911,7 +912,9 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
 
     // If the hacking terminal overlay is open, freeze movement entirely
     if (storyDB.isHackingActive) {
+        SetGameplayAudioActive(false);
         storyDB.UpdateEmbeddedTerminal(vitals.gameWon);
+        if (!storyDB.isHackingActive) DisableCursor();
         return;
     }
 
@@ -947,6 +950,7 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
             else if (IsKeyPressed(KEY_TWO) || IsKeyPressed(KEY_KP_2)) dialogueSelection = 2;
             else if (IsKeyPressed(KEY_THREE) || IsKeyPressed(KEY_KP_3)) dialogueSelection = 3;
             else if (IsKeyPressed(KEY_FOUR) || IsKeyPressed(KEY_KP_4)) dialogueSelection = 4;
+            if (IsKeyPressed(KEY_BACKSPACE)) dialogueSelection = 0;
             if (IsKeyPressed(KEY_SPACE)) {
                 dialogueActive = false;
                 activePedestrianIndex = -1;
@@ -956,6 +960,9 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
         }
     }
     if (dialogueActive) {
+        SetGameplayAudioActive(false);
+        if(dialogueSelection>0) storyDB.testimony[storyDB.phase-1]=true;
+        worldPedestrians[activePedestrianIndex].gaitTime += std::min(GetFrameTime(),0.05f);
         // freeze movement while dialogue open
         return;
     }
@@ -964,23 +971,43 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
     {
         bool weatherChanged = false;
         int nextWeather = currentWeather;
-        if (IsKeyPressed(KEY_F)) { nextWeather = (currentWeather + 1) % WEATHER_COUNT; weatherChanged = true; }
-        else if (IsKeyPressed(KEY_ONE))   { nextWeather = WEATHER_DAY;     weatherChanged = true; }
-        else if (IsKeyPressed(KEY_TWO))   { nextWeather = WEATHER_MORNING; weatherChanged = true; }
-        else if (IsKeyPressed(KEY_THREE)) { nextWeather = WEATHER_NIGHT;   weatherChanged = true; }
-        else if (IsKeyPressed(KEY_FOUR))  { nextWeather = WEATHER_SPACE;   weatherChanged = true; }
-        else if (IsKeyPressed(KEY_FIVE))  { nextWeather = WEATHER_ALIEN;   weatherChanged = true; }
+#if DEV_BUILD
+        if(IsKeyPressed(KEY_F)) {nextWeather=currentWeather==WEATHER_NIGHT ? WEATHER_DAY:WEATHER_NIGHT;weatherChanged=true;}
+#endif
         weatherTimer += GetFrameTime();
-        if (weatherTimer >= WEATHER_AUTO_INTERVAL) { nextWeather = (currentWeather + 1) % WEATHER_COUNT; weatherChanged = true; }
+        if (weatherTimer >= (currentWeather==WEATHER_NIGHT ? WEATHER_AUTO_INTERVAL : 90.0f)) { nextWeather = currentWeather==WEATHER_NIGHT ? WEATHER_DAY : WEATHER_NIGHT; weatherChanged = true; }
         if (weatherChanged) SetWeather(nextWeather); // updates global weather manager + sky immediately
         UpdateWeatherSystem(GetFrameTime(), firstPersonCamera.position);
     }
 
     // --- FIRST-PERSON CAMERA: smooth mouse-look (custom Euler) + frame-rate independent WASD movement ---
     // State isolation: this function is only invoked during STATE_GAMEPLAY from main.cpp.
-    const float dt = GetFrameTime();
+    SetGameplayAudioActive(true);
+    const float dt = std::min(GetFrameTime(),0.05f);
+    investigationTime+=dt; panicCooldown=std::max(0.0f,panicCooldown-dt); huntCooldown=std::max(0.0f,huntCooldown-dt);
+    int unlocked=std::min(4,1+cluesCollected);
+    int pressure=1+(investigationTime>120 || casualties>=2)+(investigationTime>240 || casualties>=5)+(investigationTime>360 || casualties>=9);
+    int phase=std::max(storyDB.phase,std::max(unlocked,pressure));
+    if(phase!=storyDB.phase) {
+        storyDB.phase=phase;
+        if(phase==4) SetWeather(WEATHER_NIGHT);
+        const char* reports[]={"The arrows repeat. He hunts every third tree.","Two notches mean danger. Trust odd marks; the precinct radio is dead.","Some say east, others west. The mirrored arrows lie: follow the inward notch.","The inward marks meet at the north crossing. Decode the route and intercept before dawn."};
+        for(auto& person:worldPedestrians) for(auto& option:person.dialogueOptions) option.response=reports[phase-1];
+    }
+    if(storyDB.phase>=3) gWeather.targetFogDensity=storyDB.phase==4 ? 0.075f:0.05f;
+    if(abyssMusicLoaded) SetMusicVolume(abyssMusic,0.2f+storyDB.phase*0.17f);
+    if(storyDB.phase==4) {
+        finalTime+=dt;
+        if(finalTime>=180 && !vitals.gameWon) vitals.sanity=0;
+        if(storyDB.routeDecoded && simulationAnomalies.isChasing && Vector3Distance(firstPersonCamera.position,{0,1.58f,100})<4 && Vector3Distance(simulationAnomalies.position,{0,0,100})<4 && IsKeyPressed(KEY_E)) vitals.gameWon=true;
+    }
     const float mouseSensitivity = 0.0035f;
-    const float moveSpeed = 6.0f; // units per second
+    bool moving=IsKeyDown(KEY_W)||IsKeyDown(KEY_A)||IsKeyDown(KEY_S)||IsKeyDown(KEY_D);
+    if(stamina<=1) exhausted=true;
+    if(stamina>=25) exhausted=false;
+    bool sprint=!exhausted && moving && (IsKeyDown(KEY_LEFT_SHIFT)||IsKeyDown(KEY_RIGHT_SHIFT)) && stamina>1;
+    stamina=Clamp(stamina+(sprint ? -22.0f:14.0f)*dt,0,100);
+    const float moveSpeed = sprint ? 7.2f : 3.4f; // units per second
     const float playerRadius = 0.45f;
     const float maxPitch = 89.0f * DEG2RAD;
 
@@ -1030,7 +1057,7 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
     if (nextPos.z > MAP_BOUNDS) nextPos.z = MAP_BOUNDS;
     if (nextPos.z < -MAP_BOUNDS) nextPos.z = -MAP_BOUNDS;
 
-    nextPos.y = 2.0f; // eye-level height
+    nextPos.y = 1.58f; // eye-level height
     firstPersonCamera.position = nextPos;
     firstPersonCamera.target = Vector3Add(firstPersonCamera.position, lookDir);
 
@@ -1073,46 +1100,47 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
 
 
 
-    // --- ENEMY / STALKER LOGIC ---
-    // --- PEDESTRIAN AI / STALKER WANDER & PATROL LOGIC ---
-    // Basic wandering AI: randomly change direction over time,
-    // react to player proximity to trigger tension/chase.
-    if (!simulationAnomalies.isChasing && !simulationAnomalies.triggerJumpscareEffect) {
-        simulationAnomalies.spawnTimer += GetFrameTime();
-        // Patrol/wander: change target every 3-6 seconds
-        simulationAnomalies.wanderTimer += GetFrameTime();
-        if (simulationAnomalies.wanderTimer >= 3.0f + static_cast<float>(rand()) / RAND_MAX * 3.0f) {
-            simulationAnomalies.wanderTarget = (Vector3){
-                ((float)rand() / RAND_MAX - 0.5f) * 20.0f,
-                0.0f,
-                ((float)rand() / RAND_MAX - 0.5f) * 20.0f
-            };
-            simulationAnomalies.wanderTimer = 0.0f;
-        }// Move toward wander target at slow speed
-        if (simulationAnomalies.isPatrolling) {
-            float dx = simulationAnomalies.wanderTarget.x - simulationAnomalies.position.x;
-            float dz = simulationAnomalies.wanderTarget.z - simulationAnomalies.position.z;
-            float distToTarget = sqrtf(dx * dx + dz * dz);
-            if (distToTarget > 0.5f) {
-                simulationAnomalies.position.x += (dx / distToTarget) * 0.02f;
-                simulationAnomalies.position.z += (dz / distToTarget) * 0.02f;
-            }
-        }
-        // Player too close -> shift killer focus to player
-        float dxToPlayer = firstPersonCamera.position.x - simulationAnomalies.position.x;
-        float dzToPlayer = firstPersonCamera.position.z - simulationAnomalies.position.z;
-        float distToPlayer = sqrtf(dxToPlayer * dxToPlayer + dzToPlayer * dzToPlayer);
-        if (distToPlayer < 8.0f) {
-            killerForcePlayerTarget = true;
-        }
-        // Auto-start hunting after spawn (targets NPCs first)
-        if (simulationAnomalies.spawnTimer >= simulationAnomalies.nextSpawnThreshold) {
-            simulationAnomalies.isChasing = true;
-            simulationAnomalies.isPatrolling = true;
-            // spawn at a random edge, not directly on player
-            float edge = MAP_BOUNDS - 5.0f;
-            simulationAnomalies.position = (Vector3){ (rand() % 2 ? edge : -edge), 0.0f, (rand() % 2 ? edge : -edge) };
+    footstepsClock-=dt;
+    if(Vector3LengthSqr(moveDelta)>0.00001f && footstepsClock<=0) {
+        int step=sprint ? 5:4;
+        if(effects[step].frameCount && !IsSoundPlaying(effects[step])) {SetSoundVolume(effects[step],0.5f);PlaySound(effects[step]);}
+        footstepsClock=sprint ? 0.28f:0.48f;
+    }
+    if(!moving) {if(effects[4].frameCount) StopSound(effects[4]);if(effects[5].frameCount) StopSound(effects[5]);}
+    if(effects[sprint ? 4:5].frameCount) StopSound(effects[sprint ? 4:5]);
+    shotTimer=std::max(0.0f,shotTimer-dt);
+    stunTimer=std::max(0.0f,stunTimer-dt);
+    if(reloadTimer>0) {reloadTimer-=dt;if(reloadTimer<=0) ammo=12;}
+    if(IsKeyPressed(KEY_R) && ammo<12 && reloadTimer<=0) reloadTimer=1.4f;
+    if(IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && shotTimer<=0 && reloadTimer<=0 && ammo>0) {
+        --ammo; shotTimer=0.25f; SpatialEffect(3,firstPersonCamera.position,firstPersonCamera.position);
+        Ray shot={firstPersonCamera.position,Vector3Normalize(Vector3Subtract(firstPersonCamera.target,firstPersonCamera.position))};
+        Vector3 p=simulationAnomalies.position;
+        RayCollision hit=GetRayCollisionBox(shot,{{p.x-0.35f,p.y,p.z-0.35f},{p.x+0.35f,p.y+1.85f,p.z+0.35f}});
+        bool blocked=false;
+        for(const auto& box:buildingColliders) {auto wall=GetRayCollisionBox(shot,box);if(wall.hit && wall.distance<hit.distance) blocked=true;}
+        if(simulationAnomalies.isChasing && hit.hit && !blocked) {stunTimer=2.5f;attackTimer=0;attackVictim=-2;}
+    }
+    if(currentWeather!=WEATHER_NIGHT) {
+        simulationAnomalies.isChasing=false; attackTimer=0; attackVictim=-2;
+        simulationAnomalies.spawnTimer=0;
+    } else if(!simulationAnomalies.isChasing && !simulationAnomalies.triggerJumpscareEffect) {
+        simulationAnomalies.spawnTimer+=dt;
+        if(simulationAnomalies.spawnTimer>=8) {
+            simulationAnomalies.isChasing=true;
+            simulationAnomalies.position={-140,0,-140};
             PlaySound(ghostWarning);
+        }
+    }
+    if(attackTimer>0) {
+        attackTimer-=dt;
+        if(!attackHit && attackTimer<0.48f) {
+            attackHit=true;
+            Vector3 target=attackVictim<0 ? firstPersonCamera.position:worldPedestrians[attackVictim].position;
+            if(hypotf(target.x-simulationAnomalies.position.x,target.z-simulationAnomalies.position.z)<1.65f) {
+                if(attackVictim<0) vitals.sanity=std::max(0.0f,vitals.sanity-35);
+                else {++casualties; SpatialEffect(worldPedestrians[attackVictim].modelIndex%2,worldPedestrians[attackVictim].position,firstPersonCamera.position);worldPedestrians[attackVictim].isAlive=false;worldPedestrians[attackVictim].isWandering=false;}
+            }
         }
     }
 
@@ -1124,69 +1152,57 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
         if (!ped.isWandering) continue;
         if (ped.modelIndex < 0 || ped.modelIndex >= (int)pedestrianModelsLoaded.size() || !pedestrianModelsLoaded[ped.modelIndex]) continue;
 
-        const float dt = GetFrameTime();
-
-        // Change wander target at random intervals (path redirection over time)
-        ped.wanderTimer += dt;
-        if (ped.wanderTimer >= ped.wanderInterval) {
-            ped.wanderTarget = (Vector3){
-                ((float)GetRandomValue(-140, 140)),
-                0.0f,
-                ((float)GetRandomValue(-140, 140))
-            };
-            ped.wanderTimer = 0.0f;
-            ped.wanderInterval = 2.0f + ((float)GetRandomValue(0, 300) / 100.0f);
+        const float dt = std::min(GetFrameTime(), 0.05f);
+        Vector3 away = Vector3Subtract(ped.position, simulationAnomalies.position);
+        away.y = 0;
+        bool wasFleeing=ped.fleeing;
+        ped.fleeing = simulationAnomalies.isChasing && Vector3LengthSqr(away) < 22*22;
+        if(ped.fleeing && !wasFleeing && panicCooldown<=0) {SpatialEffect(ped.modelIndex%2,ped.position,firstPersonCamera.position);panicCooldown=3;}
+        if(!ped.fleeing && ped.activityTimer>0) {
+            ped.activityTimer-=dt; ped.velocity={0,0,0}; ped.gaitTime+=dt; continue;
         }
-
-        // Move toward wander target smoothly using delta time (no teleporting)
-        float dx = ped.wanderTarget.x - ped.position.x;
-        float dz = ped.wanderTarget.z - ped.position.z;
-        float distToTarget = sqrtf(dx * dx + dz * dz);
-        if (distToTarget > 0.5f) {
-            ped.velocity.x = (dx / distToTarget) * ped.speed;
-            ped.velocity.z = (dz / distToTarget) * ped.speed;
-            ped.position.x += ped.velocity.x * dt;
-            ped.position.z += ped.velocity.z * dt;
-        } else {
-            ped.velocity.x = 0.0f;
-            ped.velocity.z = 0.0f;
-            // Reached target: pick a new direction smoothly
-            ped.wanderTarget = (Vector3){
-                ((float)GetRandomValue(-140, 140)),
-                0.0f,
-                ((float)GetRandomValue(-140, 140))
-            };
-            ped.wanderInterval = 1.5f + ((float)GetRandomValue(0, 250) / 100.0f);
-            ped.wanderTimer = 0.0f;
+        if(!ped.fleeing && ped.activity>0 && Vector3DistanceSqr(ped.position,ped.wanderTarget)<0.7f) {
+            ped.activityTimer=(float)GetRandomValue(8,20); ped.activity=0; ped.velocity={0,0,0}; continue;
         }
-
-        // Smooth boundary wrapping / path redirection (no instant snapping/teleport jumps)
-        const float bound = MAP_BOUNDS - 2.0f;
-        if (ped.position.x > bound) {
-            ped.position.x = -bound;
-            ped.wanderTarget.x = ped.position.x + (float)GetRandomValue(5, 30);
-        } else if (ped.position.x < -bound) {
-            ped.position.x = bound;
-            ped.wanderTarget.x = ped.position.x - (float)GetRandomValue(5, 30);
+        ped.wanderTimer -= dt;
+        if (ped.fleeing) ped.wanderTarget = Vector3Add(ped.position, Vector3Scale(Vector3Normalize(away), 15));
+        else if (ped.wanderTimer <= 0 || Vector3DistanceSqr(ped.position, ped.wanderTarget) < 1) {
+            ped.wanderTarget = {Clamp(ped.position.x + GetRandomValue(-18,18), -145,145), 0,
+                                Clamp(ped.position.z + GetRandomValue(-18,18), -145,145)};
+            if(!buildingColliders.empty()) {
+                const auto& shop=buildingColliders[GetRandomValue(0,(int)buildingColliders.size()-1)];
+                Vector3 entrance={(shop.min.x+shop.max.x)*0.5f,0,shop.max.z+1.5f};
+                if(!CollidesWithBuildingsAABB(entrance,0.5f)) {ped.wanderTarget=entrance;ped.activity=1;}
+            }
+            ped.wanderTimer = 35;
         }
-        if (ped.position.z > bound) {
-            ped.position.z = -bound;
-            ped.wanderTarget.z = ped.position.z + (float)GetRandomValue(5, 30);
-        } else if (ped.position.z < -bound) {
-            ped.position.z = bound;
-            ped.wanderTarget.z = ped.position.z - (float)GetRandomValue(5, 30);
+        Vector3 direction = Vector3Normalize(Vector3Subtract(ped.wanderTarget, ped.position));
+        ped.stamina=Clamp(ped.stamina+(ped.fleeing ? -16.0f:12.0f)*dt,0,100);
+        float speed = ped.fleeing ? (ped.stamina>0 ? 5.3f:2.2f) : ped.speed;
+        Vector3 old = ped.position;
+        Vector3 next = Vector3Add(old, Vector3Scale(direction, speed*dt));
+        next.x = Clamp(next.x, -148,148); next.z = Clamp(next.z,-148,148);
+        if (!CollidesWithBuildingsAABB(next, 0.4f)) ped.position = next;
+        else {
+            Vector3 slide = {next.x, 0, old.z};
+            if (!CollidesWithBuildingsAABB(slide,0.4f)) ped.position = slide;
+            else { slide = {old.x,0,next.z}; if (!CollidesWithBuildingsAABB(slide,0.4f)) ped.position = slide; }
+            ped.wanderTimer = 0;
         }
-
-        // Keep pedestrians on the ground plane (no sinking below ground)
-        if (ped.position.y < 0.0f) ped.position.y = 0.0f;
+        ped.velocity = dt > 0 ? Vector3Scale(Vector3Subtract(ped.position, old), 1/dt) : Vector3Zero();
+        float moving = Vector3Length(ped.velocity);
+        if (moving > 0.05f) {
+            float desired = atan2f(ped.velocity.x, ped.velocity.z);
+            ped.heading += atan2f(sinf(desired-ped.heading), cosf(desired-ped.heading))*std::min(1.0f,dt*10);
+        }
+        ped.gaitTime += dt * (moving > 0.05f ? moving/(ped.fleeing ? 4.2f : 1.4f) : 1.0f);
 
         // Check player proximity to trigger tension
         float dxToPlayer = firstPersonCamera.position.x - ped.position.x;
         float dzToPlayer = firstPersonCamera.position.z - ped.position.z;
         float distToPlayer = sqrtf(dxToPlayer * dxToPlayer + dzToPlayer * dzToPlayer);
         if (distToPlayer < 15.0f) {
-            ped.isWandering = false;
-            // Could trigger stalker chase later
+            // Keep witnesses moving until the player explicitly starts an interview.
         }
     }
 
@@ -1212,7 +1228,8 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
         }
     }
 
-    if (simulationAnomalies.isChasing) {
+    if (simulationAnomalies.isChasing && stunTimer<=0 && attackTimer<=0) {
+        if(huntCooldown<=0 && Vector3Distance(simulationAnomalies.position,firstPersonCamera.position)<45) {SpatialEffect(2,simulationAnomalies.position,firstPersonCamera.position);huntCooldown=15;}
         // Determine target: player if forced/close, else nearest alive pedestrian
         bool targetPlayer = killerForcePlayerTarget;
         killerForcePlayerTarget = false;
@@ -1224,6 +1241,10 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
                 float dx = worldPedestrians[i].position.x - simulationAnomalies.position.x;
                 float dz = worldPedestrians[i].position.z - simulationAnomalies.position.z;
                 float d = sqrtf(dx * dx + dz * dz);
+                if(storyDB.phase>=3) {
+                    int neighbors=0; for(const auto& other:worldPedestrians) if(other.isAlive && Vector3DistanceSqr(other.position,worldPedestrians[i].position)<100) ++neighbors;
+                    d+=neighbors*8;
+                }
                 if (d < bestDist) { bestDist = d; targetPed = (int)i; }
             }
             if (targetPed < 0) targetPlayer = true; // no NPCs left -> hunt player
@@ -1241,26 +1262,19 @@ void ExecuteGameplayFrame(Camera3D& firstPersonCamera, PlayerVitalMetrics& vital
             killerTargetPedestrian = targetPed;
         }
 
+        if(storyDB.routeDecoded) {tx=0;tz=100;}
         float dx = tx - simulationAnomalies.position.x;
         float dz = tz - simulationAnomalies.position.z;
         float dist = sqrtf(dx * dx + dz * dz);
         if (dist > 1.0f) {
-            float speed = targetPlayer ? 0.08f : 0.06f;
-            simulationAnomalies.position.x += (dx / dist) * speed;
-            simulationAnomalies.position.z += (dz / dist) * speed;
-        } else {
-            if (targetPlayer) {
-                simulationAnomalies.isChasing = false;
-                simulationAnomalies.triggerJumpscareEffect = true;
-                simulationAnomalies.jumpscareIntensityTimer = 2.5f;
-                vitals.sanity -= 35.0f;
-            } else {
-                // Attack pedestrian
-                if (targetPed >= 0 && targetPed < (int)worldPedestrians.size()) {
-                    worldPedestrians[targetPed].isAlive = false;
-                    worldPedestrians[targetPed].isWandering = false;
-                }
-            }
+            float speed = (targetPlayer ? 4.8f : (4.0f+storyDB.phase*0.22f)) * std::min(GetFrameTime(), 0.05f);
+            Vector3 next=simulationAnomalies.position;
+            next.x+=(dx/dist)*speed;
+            if(!CollidesWithBuildingsAABB(next,0.35f)) simulationAnomalies.position=next;
+            next=simulationAnomalies.position; next.z+=(dz/dist)*speed;
+            if(!CollidesWithBuildingsAABB(next,0.35f)) simulationAnomalies.position=next;
+        } else if(!storyDB.routeDecoded) {
+            attackTimer=0.95f; attackHit=false; attackVictim=targetPlayer ? -1:targetPed;
         }
     }
 
@@ -1429,6 +1443,56 @@ static void DrawCityStreets(Vector3 eye) {
     }
 }
 
+// Limb poses are evaluated from distance travelled, using fixed geometry and no heap allocations.
+static void DrawArticulatedCharacter(Vector3 position,float heading,float time,bool moving,bool running,int style,bool killer) {
+    static const Color coats[]={{57,78,103,255},{133,91,65,255},{95,110,87,255},{56,106,119,255},{105,64,84,255},{48,56,71,255},{148,124,81,255}};
+    static const Color skin[]={{193,143,110,255},{126,88,65,255},{222,176,140,255}};
+    Color cloth=killer ? Color{32,29,38,255} : coats[style%7];
+    Color face=killer ? Color{181,174,161,255} : skin[style%3];
+    Color pants={29,36,47,255}, shoes={16,21,27,255};
+    float phase=time*(running ? 11.0f : 7.0f);
+    float swing=moving ? sinf(phase)*(running ? 0.62f : 0.34f) : 0;
+    float bob=moving ? fabsf(sinf(phase))*0.045f : sinf(time*2)*0.009f;
+    rlPushMatrix();
+    rlTranslatef(position.x,position.y,position.z); rlRotatef(heading*RAD2DEG,0,1,0);
+    rlScalef(0.94f,killer ? 0.98f : 0.90f,0.94f);
+    auto limb=[](Vector3 a,Vector3 b,float radius,Color color) { DrawCylinderEx(a,b,radius,radius*0.85f,6,color); };
+    for(int side=-1;side<=1;side+=2) {
+        float stride=swing*side, lift=moving ? std::max(0.0f,sinf(phase+(side<0 ? PI:0)))*(running ? 0.27f:0.12f) : 0;
+        Vector3 hip={side*0.115f,0.89f+bob,0};
+        Vector3 foot={side*0.115f,0.10f+lift,stride};
+        Vector3 knee={side*0.12f,0.49f+bob+lift*0.35f,stride*0.5f+0.12f};
+        limb(hip,knee,0.095f,pants); limb(knee,foot,0.078f,pants);
+        DrawCube({foot.x,foot.y-0.03f,foot.z+0.06f},0.16f,0.13f,0.29f,shoes);
+        Vector3 shoulder={side*0.25f,1.43f+bob,0};
+        Vector3 elbow={side*0.29f,1.13f+bob,-stride*0.52f};
+        Vector3 hand={side*0.28f,(running ? 1.20f:0.91f)+bob,-stride*0.95f+(running ? 0.2f:0)};
+        if(killer && side==1) {
+            float thrust=attackTimer>0 ? sinf((1-attackTimer/0.95f)*PI):0;
+            elbow={0.29f,1.25f+bob,0.12f}; hand={0.25f,1.25f+bob,0.25f+thrust*0.75f};
+            DrawCylinderEx(hand,{hand.x,hand.y,hand.z+0.32f},0.025f,0,4,{190,199,207,255});
+        }
+        limb(shoulder,elbow,0.076f,cloth); limb(elbow,hand,0.064f,cloth);
+        DrawSphereEx(hand,0.065f,4,6,face);
+    }
+    DrawCube({0,1.18f+bob,0},0.43f,0.59f,0.25f,cloth);
+    DrawCube({0,0.9f+bob,0},0.33f,0.19f,0.25f,pants);
+    limb({0,1.46f+bob,0},{0,1.57f+bob,0},0.065f,face);
+    DrawCube({0,1.66f+bob,0},0.25f,0.30f,0.25f,face);
+    DrawCube({0,1.79f+bob,-0.015f},0.27f,0.10f,0.27f,killer ? shoes : Color{46,34,29,255});
+    DrawCube({-0.055f,1.68f+bob,0.13f},0.035f,0.025f,0.015f,killer ? RED : shoes);
+    DrawCube({0.055f,1.68f+bob,0.13f},0.035f,0.025f,0.015f,killer ? RED : shoes);
+    if(killer) {
+        DrawCube({0,1.10f+bob,-0.06f},0.49f,0.85f,0.28f,{24,24,31,255});
+        DrawCube({0,1.67f+bob,0.145f},0.23f,0.28f,0.04f,{206,201,181,255});
+        DrawCube({0,1.69f+bob,0.17f},0.20f,0.045f,0.012f,{29,19,23,255});
+        DrawCube({0.04f,1.59f+bob,0.17f},0.018f,0.10f,0.012f,{100,30,34,255});
+    }
+    // Coat seam and badge distinguish witnesses from the dark-clothed killer.
+    DrawCube({0,1.22f+bob,0.13f},0.018f,0.44f,0.012f,{168,171,164,255});
+    rlPopMatrix();
+}
+
 void Render3DWorld(const Camera3D& firstPersonCamera, const PlayerVitalMetrics& vitals) {
     ClearBackground(WeatherModulate(sceneBackground));
 
@@ -1487,18 +1551,21 @@ void Render3DWorld(const Camera3D& firstPersonCamera, const PlayerVitalMetrics& 
             }
         }
 
-        // --- PEDESTRIAN RENDER PASS (varied character models) ---
+        for(size_t i=0;i<buildingColliders.size();++i) {
+            const auto& b=buildingColliders[i];
+            Vector3 stall={(b.min.x+b.max.x)*0.5f,0.45f,b.max.z+0.65f};
+            if(Vector3DistanceSqr(stall,firstPersonCamera.position)>80*80) continue;
+            DrawCube(stall,2.4f,0.9f,0.6f,{84,64,45,255});
+            DrawCube({stall.x,2.05f,stall.z},2.8f,0.12f,1.4f,{45,103,93,255});
+            for(int j=-1;j<=1;++j) DrawCube({stall.x+j*0.65f,1.0f,stall.z},0.42f,0.2f,0.38f,{155,(unsigned char)(90+j*20),48,255});
+        }
+        // Articulated walking/running witnesses; distant figures are culled.
         for (const auto& ped : worldPedestrians) {
-            if (!ped.isAlive) continue;
-            if (ped.modelIndex < 0 || ped.modelIndex >= (int)pedestrianModels.size()) continue;
-            if (pedestrianModelsLoaded[ped.modelIndex]) {
-                int index = ped.modelIndex;
-                float scale = 1.8f / pedestrianBaseHeights[index];
-                Vector3 drawPos = ped.position;
-                drawPos.y += pedestrianGroundOffsets[index] * scale;
-                DrawModelEx(pedestrianModels[index], drawPos, { 0, 1, 0 }, 0,
-                            { scale, scale, scale }, WeatherModulate(WHITE));
-            }
+            if (!ped.isAlive) { if(Vector3DistanceSqr(ped.position,firstPersonCamera.position)<60*60) DrawCube({ped.position.x,0.15f,ped.position.z},0.4f,0.3f,1.5f,{50,58,68,255}); continue; }
+            if (Vector3DistanceSqr(ped.position,firstPersonCamera.position)>100*100) continue;
+            bool speaking=dialogueActive && activePedestrianIndex>=0 && &ped==&worldPedestrians[activePedestrianIndex];
+            DrawArticulatedCharacter(ped.position,ped.heading,ped.gaitTime,
+                !speaking && Vector3LengthSqr(ped.velocity)>0.01f,ped.fleeing,ped.modelIndex,false);
         }
 
         // --- VEHICLE RENDER PASS (street simulation) ---
@@ -1544,8 +1611,9 @@ void Render3DWorld(const Camera3D& firstPersonCamera, const PlayerVitalMetrics& 
             }
         }
         if (simulationAnomalies.isChasing) {
-            DrawCylinder(simulationAnomalies.position, 0.6f, 0.1f, 3.5f, 4, RED);
-            DrawCubeWires(simulationAnomalies.position, 1.2f, 3.6f, 1.2f, { 68, 0, 0, 255 });
+            Vector3 target=killerTargetingPlayer || killerTargetPedestrian<0 ? firstPersonCamera.position : worldPedestrians[killerTargetPedestrian].position;
+            float heading=atan2f(target.x-simulationAnomalies.position.x,target.z-simulationAnomalies.position.z);
+            DrawArticulatedCharacter(simulationAnomalies.position,heading,(float)GetTime(),attackTimer<=0 && stunTimer<=0,true,0,true);
         }
 
         // --- FIRST-PERSON GUN VIEWMODEL ---
@@ -1557,7 +1625,7 @@ void Render3DWorld(const Camera3D& firstPersonCamera, const PlayerVitalMetrics& 
             Vector3 camRight = Vector3Normalize(Vector3CrossProduct(camForward, firstPersonCamera.up));
             Vector3 camUp = Vector3CrossProduct(camRight, camForward);
             Vector3 gunPos = Vector3Add(firstPersonCamera.position,
-                Vector3Add(Vector3Add(Vector3Scale(camForward, 0.50f), Vector3Scale(camRight, 0.28f)), Vector3Scale(camUp, -0.22f)));
+                Vector3Add(Vector3Add(Vector3Scale(camForward, 0.50f-shotTimer*0.35f), Vector3Scale(camRight, 0.28f)), Vector3Scale(camUp, -0.22f)));
 
             Vector3 axisX, axisY, axisZ;
             if (gunLongestAxis == 0) {
@@ -1594,60 +1662,118 @@ void Render3DWorld(const Camera3D& firstPersonCamera, const PlayerVitalMetrics& 
     EndMode3D();
 }
 
+// Bounded 5 m navigation grid; recomputed at most twice per second.
+static void DrawNavigation(const Camera3D& camera,int screenW,int screenH,float scale) {
+    constexpr int side=61, count=side*side;
+    static int parent[count], queue[count], route[count], routeCount=0;
+    static float refresh=0;
+    static int lastGoal=-2;
+    Vector3 target={0,0,0}; float best=1e9f; int goal=-1;
+    for (int i=0;i<(int)storyDB.GetArchives().size();++i) {
+        const auto& c=storyDB.GetArchives()[i]; if(c.isDiscovered || i>=storyDB.phase) continue;
+        float d=Vector3DistanceSqr(camera.position,c.worldPosition);
+        if(d<best) {best=d; target=c.worldPosition; goal=i;}
+    }
+    if(storyDB.routeDecoded) target={0,0,100};
+    auto cell=[](Vector3 p) {return (int)Clamp(roundf((p.z+150)/5),0,60)*side+(int)Clamp(roundf((p.x+150)/5),0,60);};
+    auto point=[](int n) {return Vector3{(n%side)*5.0f-150,0,(n/side)*5.0f-150};};
+    refresh-=GetFrameTime();
+    if(refresh<=0 || goal!=lastGoal) {
+        refresh=0.5f; lastGoal=goal; routeCount=0;
+        std::fill(parent,parent+count,-1);
+        int start=cell(camera.position), end=cell(target), head=0,tail=0;
+        queue[tail++]=start; parent[start]=start;
+        while(head<tail && parent[end]<0) {
+            int cur=queue[head++];
+            const int offsets[4]={-1,1,-side,side};
+            for(int offset:offsets) {
+                int n=cur+offset;
+                if(n<0 || n>=count || (abs(offset)==1 && n/side!=cur/side) || parent[n]>=0) continue;
+                Vector3 a=point(cur), b=point(n);
+                bool blocked=false;
+                for(int step=1;step<=5;++step) if(CollidesWithBuildingsAABB(Vector3Lerp(a,b,step/5.0f),0.5f)) {blocked=true;break;}
+                if(blocked) continue;
+                parent[n]=cur; queue[tail++]=n;
+            }
+        }
+        if(parent[end]>=0) for(int n=end;;n=parent[n]) {route[routeCount++]=n;if(n==start)break;}
+    }
+    int w=(int)(230*scale), x=screenW-w-(int)(24*scale), y=(int)(24*scale);
+    UIPanel({(float)x,(float)y,(float)w,270*scale});
+    ReadableText(goal<0 ? "CENTRAL CONSOLE" : "NEAREST EVIDENCE",x+12,y+12,(int)(16*scale),{97,220,204,255});
+    float mapSize=190*scale, left=x+20*scale, top=y+42*scale;
+    auto map=[&](Vector3 p) {return Vector2{left+(p.x+150)/300*mapSize,top+(p.z+150)/300*mapSize};};
+    for(int i=0;i<=6;++i) {
+        float t=i*mapSize/6;
+        DrawLineV({left+t,top},{left+t,top+mapSize},{34,49,61,255});
+        DrawLineV({left,top+t},{left+mapSize,top+t},{34,49,61,255});
+    }
+    for(const auto& b:buildingColliders) {
+        Vector2 a=map(b.min), z=map(b.max);
+        DrawRectangleV(a,{z.x-a.x,z.y-a.y},{53,63,74,255});
+    }
+    for(int i=1;i<routeCount;++i) DrawLineEx(map(point(route[i-1])),map(point(route[i])),2,{97,220,204,200});
+    DrawCircleV(map(target),4,{247,193,105,255});
+    Vector2 player=map(camera.position); DrawCircleV(player,4,RAYWHITE);
+    Vector3 forward=Vector3Normalize(Vector3Subtract(camera.target,camera.position));
+    DrawLineEx(player,{player.x+forward.x*12,player.y+forward.z*12},2,RAYWHITE);
+    ReadableText("N",x+w-22,y+35,(int)(12*scale),RAYWHITE);
+    float direct=hypotf(target.x-camera.position.x,target.z-camera.position.z);
+    ReadableText(TextFormat("%.0f m direct / %s",direct,routeCount>0 ? TextFormat("~%d m route",(routeCount-1)*5) : "route blocked"),x+10,y+(int)(237*scale),(int)(13*scale),RAYWHITE);
+    ReadableText("GRID 50 m   /   1 unit = 1 m",x+10,y+(int)(254*scale),(int)(11*scale),GRAY);
+}
+
 void Draw2DHeadsUpDisplay(const PlayerVitalMetrics& vitals, int screenW, int screenH) {
-    DrawRectangle(10, 10, 420, 75, { 0, 0, 0, 160 });
-    DrawText("AETHER VECTOR TRACKER // ONLINE", 20, 20, 12, LIME);
-    DrawText(storyDB.GetHUDMessage().c_str(), 20, 40, 11, WHITE);
-    DrawText("TARGET PORT ENGINE LOCATOR: CENTRAL MAIN CONSOLE AT GRID 0,0", 20, 62, 10, GRAY);
-    DrawText(("CLUES COLLECTED: " + std::to_string(cluesCollected)).c_str(), 20, 78, 10, LIME);
-    if (clueMessageTimer > 0.0f && !detectiveClueMessage.empty()) {
-        int tw = MeasureText(detectiveClueMessage.c_str(), 16);
-        DrawRectangle(screenW / 2 - tw / 2 - 12, screenH - 120, tw + 24, 36, { 0, 0, 0, 180 });
-        DrawText(detectiveClueMessage.c_str(), screenW / 2 - tw / 2, screenH - 112, 16, YELLOW);
+    const Color accent = {97, 220, 204, 255};
+    float scale = std::min(screenW/1280.0f, screenH/800.0f);
+    scale = std::max(0.65f, scale);
+    int margin = (int)(24*scale), panelW = std::min(screenW-2*margin, (int)(430*scale));
+    UIPanel({(float)margin,(float)margin,(float)panelW,132*scale});
+    ReadableText("AETHER / THE RECKONING", margin+16, margin+12, (int)(20*scale), accent);
+    ReadableText(TextFormat("EVIDENCE  %d / 4     HEALTH  %d", cluesCollected, (int)std::max(0.0f,vitals.sanity)), margin+16, margin+(int)(42*scale), (int)(16*scale), RAYWHITE);
+    UIWrap(storyDB.AllEvidenceSecured() ? "Return to the central console. Decode the trap and stop Aether." : "Expose his grudge. Follow bark markings and cross-check witness accounts.", margin+16, margin+66*scale, panelW-32, (int)(16*scale), 2, {185,198,210,255});
+    DrawRectangle(margin+16, margin+(int)(112*scale), panelW-32, 3, {44,57,68,255});
+    DrawRectangle(margin+16, margin+(int)(112*scale), (panelW-32)*cluesCollected/4, 3, accent);
+    DrawNavigation(hudCamera, screenW, screenH, scale);
+    ReadableText(acts[storyDB.phase-1],margin,195*scale,18,RAYWHITE);
+    ReadableText(TextFormat("Casualties %d / %s",casualties,storyDB.phase==4 ? TextFormat("Dawn in %ds",(int)std::max(0.0f,180-finalTime)):"Interview witnesses to verify bark clues"),margin,220*scale,14,RAYWHITE);
+    if(storyDB.routeDecoded) ReadableText("INTERCEPT: North crossing (0,100). E to catch Aether.",margin,245*scale,16,YELLOW);
+    ReadableText(TextFormat("STAMINA %d   AMMO %d/12   %s",(int)stamina,ammo,reloadTimer>0 ? "RELOADING":"LMB Fire / R Reload"),margin,screenH-65,16,RAYWHITE);
+    DrawCircle(screenW/2,screenH/2,2,shotTimer>0 ? YELLOW:WHITE);
+    if(shotTimer>0.18f) DrawCircle(screenW*0.65f,screenH*0.68f,12,{255,203,82,180});
+    ReadableText(currentWeather==WEATHER_NIGHT ? "NIGHT / Aether is hunting":"DAY / Aether is hidden",margin,165*scale,16,{230,185,110,255});
+    if (!dialogueActive && !storyDB.isHackingActive) {
+        const char* hint = "WASD  Move     SHIFT  Run     E  Interact     P  Pause";
+        for(const auto& clue:storyDB.GetArchives()) if(!clue.isDiscovered && hypotf(clue.worldPosition.x-hudCamera.position.x,clue.worldPosition.z-hudCamera.position.z)<3) hint="E  Examine evidence";
+        if(hypotf(hudCamera.position.x,hudCamera.position.z)<4) hint="E  Open central console";
+        for (const auto& ped : worldPedestrians) if (ped.isAlive && Vector3DistanceSqr(ped.position, hudCamera.position) < 13) { hint = "E  Speak to witness"; break; }
+        ReadableText(hint, margin, screenH-margin-18, (int)(16*scale), RAYWHITE);
+        if (clueMessageTimer > 0) {
+            UIPanel({screenW*0.2f,screenH-125*scale,screenW*0.6f,65*scale});
+            UIWrap(detectiveClueMessage.c_str(),screenW*0.2f+16,screenH-112*scale,screenW*0.6f-32,(int)(17*scale),2,accent);
+        }
     }
     if (dialogueActive && activePedestrianIndex >= 0 && activePedestrianIndex < (int)worldPedestrians.size()) {
         const auto& ped = worldPedestrians[activePedestrianIndex];
-        int screenWidth = GetScreenWidth();
-        int screenHeight = GetScreenHeight();
-        int boxW = 850;
-        int boxH = 180;
-        int boxX = (int)((screenWidth - boxW) / 2.0f);
-        int boxY = screenHeight - boxH - 40;
-        DrawRectangle(boxX, boxY, boxW, boxH, Fade(BLACK, 0.85f));
-        DrawRectangleLines(boxX, boxY, boxW, boxH, LIME);
-        DrawText("INVESTIGATION DIALOGUE", boxX + 12, boxY + 10, 14, LIME);
-        if (dialogueSelection == 0) {
-            for (size_t i = 0; i < ped.dialogueOptions.size() && i < 4; i++) {
-                DrawText(ped.dialogueOptions[i].question.c_str(), boxX + 12, boxY + 40 + (int)i * 32, 12, RAYWHITE);
+        int w = std::min(screenW-2*margin,(int)(940*scale));
+        int h = (int)(350*scale), x = (screenW-w)/2, y = screenH-h-margin;
+        DrawRectangle(0,0,screenW,screenH,{0,0,0,75});
+        UIPanel({(float)x,(float)y,(float)w,(float)h});
+        DrawRectangle(x,y,4,h,accent);
+        ReadableText(TextFormat("WITNESS %02d",activePedestrianIndex+1),x+22,y+18,(int)(23*scale),RAYWHITE);
+        ReadableText("FIELD INTERVIEW / INVESTIGATION PAUSED",x+22,y+(int)(50*scale),(int)(13*scale),accent);
+        int body = y+(int)(82*scale);
+        if (!dialogueSelection) {
+            for (int i=0;i<(int)ped.dialogueOptions.size() && i<4;++i) {
+                DrawRectangle(x+18,body+i*(int)(53*scale),w-36,(int)(46*scale),{28,41,53,255});
+                UIWrap(ped.dialogueOptions[i].question.c_str(),x+30,body+i*53*scale+9*scale,w-60,(int)(18*scale),2,RAYWHITE);
             }
-            DrawText("Press 1-4 to ask. SPACE to close.", boxX + 12, boxY + boxH - 24, 11, GRAY);
         } else {
-            int idx = dialogueSelection - 1;
-            if (idx >= 0 && idx < (int)ped.dialogueOptions.size()) {
-                DrawText(ped.dialogueOptions[idx].question.c_str(), boxX + 12, boxY + 40, 12, YELLOW);
-                DrawText(ped.dialogueOptions[idx].response.c_str(), boxX + 12, boxY + 72, 12, RAYWHITE);
-            }
-            DrawText("Press 1-4 for another question. SPACE to close.", boxX + 12, boxY + boxH - 24, 11, GRAY);
+            auto& option = ped.dialogueOptions[dialogueSelection-1];
+            UIWrap(option.question.c_str(),x+24,body,w-48,(int)(19*scale),2,accent);
+            UIWrap(option.response.c_str(),x+24,body+65*scale,w-48,(int)(22*scale),4,RAYWHITE);
         }
-    }
-
-    {
-        const char* wname = "CLEAR";
-        switch (gWeather.state) {
-            case WeatherState::CLEAR: wname = "CLEAR"; break;
-            case WeatherState::RAIN:  wname = "RAIN"; break;
-            case WeatherState::FOG:   wname = "FOG"; break;
-            case WeatherState::SNOW:  wname = "SNOW"; break;
-        }
-        int boxW = 300;
-        int boxH = 50;
-        int boxX = screenW - boxW - 10;
-        int boxY = 10;
-        DrawRectangle(boxX, boxY, boxW, boxH, { 0, 0, 0, 160 });
-        DrawRectangleLines(boxX, boxY, boxW, boxH, { 0, 255, 0, 120 });
-        std::string line1 = std::string("WEATHER: ") + wname + "  [1-5]";
-        DrawText(line1.c_str(), boxX + 10, boxY + 8, 12, LIME);
-        DrawText("[F] cycle  auto-shift every 30s", boxX + 10, boxY + 28, 10, GRAY);
+        ReadableText("1-4  Ask question     BACKSPACE  All questions     SPACE  Leave",x+24,y+h-(int)(30*scale),(int)(15*scale),{171,188,201,255});
     }
 
     if (simulationAnomalies.triggerJumpscareEffect) {
@@ -1657,8 +1783,8 @@ void Draw2DHeadsUpDisplay(const PlayerVitalMetrics& vitals, int screenW, int scr
 
         DrawRectangle(screenW / 2 - 250, screenH / 2 - 60, 500, 120, BLACK);
         DrawRectangleLines(screenW / 2 - 250, screenH / 2 - 60, 500, 120, RED);
-        DrawText("!! THREAT EXCEPTION PROTOCOL CRITICAL !!", screenW / 2 - 210, screenH / 2 - 30, 18, RED);
-        DrawText("UNAUTHORIZED SYSTEM MODULATION INTERRUPT SPEC DETECTED", screenW / 2 - 230, screenH / 2 + 10, 11, WHITE);
+        ReadableText("!! THREAT EXCEPTION PROTOCOL CRITICAL !!", screenW / 2 - 210, screenH / 2 - 30, 18, RED);
+        ReadableText("UNAUTHORIZED SYSTEM MODULATION INTERRUPT SPEC DETECTED", screenW / 2 - 230, screenH / 2 + 10, 11, WHITE);
     }
 
     storyDB.DrawEmbeddedTerminal(screenW, screenH);
@@ -1672,50 +1798,68 @@ void DrawEndCredits(int screenW, int screenH) {
         scrollY = (float)screenH;
     }
 
-    scrollY -= 1.1f;
+    scrollY -= 66.0f*std::min(GetFrameTime(),0.05f);
 
     int creditFontSize = screenH / 32;
     int rowSpacing = creditFontSize * 1.8f;
     int centerX = screenW / 2;
 
     // SECTION 1: SYSTEM STATUS DEPLOYMENT
-    DrawText("A E T H E R // CORE_DECRYPT_COMPLETE", centerX - (creditFontSize * 11), (int)scrollY, creditFontSize + 8, LIME);
-    DrawText("ALL SEGMENTS PURGED FROM VOLATILE RAM VECTORS", centerX - (creditFontSize * 13), (int)scrollY + (rowSpacing * 1.5f), creditFontSize - 4, GRAY);
+    ReadableText("AETHER // CASE CLOSED", centerX - (creditFontSize * 11), (int)scrollY, creditFontSize + 8, LIME);
+    ReadableText("His trap is disabled. His victims are no longer forgotten.", centerX - (creditFontSize * 13), (int)scrollY + (rowSpacing * 1.5f), creditFontSize - 4, GRAY);
 
     // SECTION 2: THE CREW
-    DrawText("--- DEVELOPMENT TEAM ---", centerX - (creditFontSize * 6), (int)scrollY + (rowSpacing * 4), creditFontSize, LIME);
+    ReadableText("--- DEVELOPMENT TEAM ---", centerX - (creditFontSize * 6), (int)scrollY + (rowSpacing * 4), creditFontSize, LIME);
 
-    DrawText("LEAD ENGINE ARCHITECT", centerX - (creditFontSize * 6), (int)scrollY + (rowSpacing * 5.5f), creditFontSize - 2, GREEN);
-    DrawText("General_Warwick", centerX - (creditFontSize * 1.5f), (int)scrollY + (rowSpacing * 6.5f), creditFontSize, WHITE);
+    ReadableText("LEAD ENGINE ARCHITECT", centerX - (creditFontSize * 6), (int)scrollY + (rowSpacing * 5.5f), creditFontSize - 2, GREEN);
+    ReadableText("General_Warwick", centerX - (creditFontSize * 1.5f), (int)scrollY + (rowSpacing * 6.5f), creditFontSize, WHITE);
 
-    DrawText("NARRATIVE COMPILER & CORE LOGIC", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 8.5f), creditFontSize - 2, GREEN);
-    DrawText("PURE C++", centerX - (creditFontSize * 2.5f), (int)scrollY + (rowSpacing * 9.5f), creditFontSize, WHITE);
+    ReadableText("NARRATIVE COMPILER & CORE LOGIC", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 8.5f), creditFontSize - 2, GREEN);
+    ReadableText("PURE C++", centerX - (creditFontSize * 2.5f), (int)scrollY + (rowSpacing * 9.5f), creditFontSize, WHITE);
 
-    DrawText("GRAPHICS SUB-SYSTEM PLATFORM", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 11.5f), creditFontSize - 2, GREEN);
-    DrawText("Raylib 6.0 (Open-Source Team)", centerX - (creditFontSize * 7.5f), (int)scrollY + (rowSpacing * 12.5f), creditFontSize, WHITE);
+    ReadableText("GRAPHICS SUB-SYSTEM PLATFORM", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 11.5f), creditFontSize - 2, GREEN);
+    ReadableText("Raylib 6.0 (Open-Source Team)", centerX - (creditFontSize * 7.5f), (int)scrollY + (rowSpacing * 12.5f), creditFontSize, WHITE);
 
     // SECTION 3: TECH SPECS & SYSTEM COMPLIANCE
-    DrawText("--- HARDWARE & COMPILATION ---", centerX - (creditFontSize * 8), (int)scrollY + (rowSpacing * 15), creditFontSize, LIME);
+    ReadableText("--- HARDWARE & COMPILATION ---", centerX - (creditFontSize * 8), (int)scrollY + (rowSpacing * 15), creditFontSize, LIME);
 
-    DrawText("TARGET GRAPHICS HARDWARE", centerX - (creditFontSize * 7), (int)scrollY + (rowSpacing * 16.5f), creditFontSize - 2, GRAY);
-    DrawText("NVIDIA GeForce RTX 4050 Laptop GPU", centerX - (creditFontSize * 9), (int)scrollY + (rowSpacing * 17.5f), creditFontSize, WHITE);
+    ReadableText("TARGET GRAPHICS HARDWARE", centerX - (creditFontSize * 7), (int)scrollY + (rowSpacing * 16.5f), creditFontSize - 2, GRAY);
+    ReadableText("NVIDIA GeForce RTX 4050 Laptop GPU", centerX - (creditFontSize * 9), (int)scrollY + (rowSpacing * 17.5f), creditFontSize, WHITE);
 
-    DrawText("BUILD TOOLCHAIN PIPELINE", centerX - (creditFontSize * 6.5f), (int)scrollY + (rowSpacing * 19.5f), creditFontSize - 2, GRAY);
-    DrawText("MinGW-w64 GCC 15.2.0 Win32 Shell", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 20.5f), creditFontSize, WHITE);
+    ReadableText("BUILD TOOLCHAIN PIPELINE", centerX - (creditFontSize * 6.5f), (int)scrollY + (rowSpacing * 19.5f), creditFontSize - 2, GRAY);
+    ReadableText("MinGW-w64 GCC 15.2.0 Win32 Shell", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 20.5f), creditFontSize, WHITE);
 
     // SECTION 4: IN-GAME FORENSIC POST-MORTEM
-    DrawText("--- TERMINAL STATUS LOGS ---", centerX - (creditFontSize * 7), (int)scrollY + (rowSpacing * 23.5f), creditFontSize, RED);
+    ReadableText("--- TERMINAL STATUS LOGS ---", centerX - (creditFontSize * 7), (int)scrollY + (rowSpacing * 23.5f), creditFontSize, RED);
 
-    DrawText("Anomaly threat footprint neutralized.", centerX - (creditFontSize * 12.5f), (int)scrollY + (rowSpacing * 25), creditFontSize - 2, WHITE);
-    DrawText("Forest memory grids unmapped successfully.", centerX - (creditFontSize * 11), (int)scrollY + (rowSpacing * 26.2f), creditFontSize - 2, WHITE);
-    DrawText("The signal has ceased. You survived the link execution.", centerX - (creditFontSize * 14), (int)scrollY + (rowSpacing * 27.4f), creditFontSize - 2, LIME);
+    ReadableText("Aether has been stopped.", centerX - (creditFontSize * 12.5f), (int)scrollY + (rowSpacing * 25), creditFontSize - 2, WHITE);
+    ReadableText("The evidence exposes his grudge and his crimes.", centerX - (creditFontSize * 11), (int)scrollY + (rowSpacing * 26.2f), creditFontSize - 2, WHITE);
+    ReadableText("You survived. The killings end tonight.", centerX - (creditFontSize * 14), (int)scrollY + (rowSpacing * 27.4f), creditFontSize - 2, LIME);
 
     // SECTION 5: SIGN OFF
-    DrawText("THANK YOU FOR TESTING THE ENGINE ENVIRONMENT", centerX - (creditFontSize * 12), (int)scrollY + (rowSpacing * 31), creditFontSize, GREEN);
-    DrawText("AETHER_OS DISCONNECTED cleanly.", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 33), creditFontSize - 4, GRAY);
+    ReadableText("THANK YOU FOR TESTING THE ENGINE ENVIRONMENT", centerX - (creditFontSize * 12), (int)scrollY + (rowSpacing * 31), creditFontSize, GREEN);
+    ReadableText("AETHER_OS DISCONNECTED cleanly.", centerX - (creditFontSize * 8.5f), (int)scrollY + (rowSpacing * 33), creditFontSize - 4, GRAY);
 }
 
 void UnloadEngineAudio() {
+    SetGameplayAudioActive(false);
+    for(auto& sound:effects) {if(sound.frameCount) UnloadSound(sound);sound={};}
+    // Raylib models own meshes/material maps, but loaded textures need explicit release.
+    std::set<unsigned int> textures;
+    auto releaseTextures = [&](const Model& model) {
+        for (int i=0;i<model.materialCount;++i) if(model.materials[i].maps)
+            for(int m=0;m<12;++m) {
+                Texture2D t=model.materials[i].maps[m].texture;
+                if(t.id && t.id!=rlGetTextureIdDefault() && textures.insert(t.id).second) UnloadTexture(t);
+            }
+    };
+    for(const auto& m:buildingModels) releaseTextures(m);
+    for(const auto& m:pedestrianModels) releaseTextures(m);
+    for(const auto& m:vehicleModels) releaseTextures(m);
+    for(const auto& m:propModels) releaseTextures(m);
+    for(int i=0;i<3;++i) if(treeModelsLoaded[i]) releaseTextures(treeModels[i]);
+    if(gunLoaded) releaseTextures(gunModel);
+    releaseTextures(roadKit);
     roadTiles.clear();
     if (roadKit.meshes || roadKit.materials) UnloadModel(roadKit);
     roadKit = {};
@@ -1758,7 +1902,7 @@ void UnloadEngineAudio() {
     worldBuildings.clear();
 
     for (size_t i = 0; i < pedestrianModels.size(); ++i) {
-        if (pedestrianModelsLoaded[i]) UnloadModel(pedestrianModels[i]);
+        if (pedestrianModels[i].meshes || pedestrianModels[i].materials) UnloadModel(pedestrianModels[i]);
     }
     worldPedestrians.clear();
     dialogueActive = false;
@@ -1803,4 +1947,14 @@ void UnloadEngineAudio() {
     if (cityShader.id && cityShader.id != rlGetShaderIdDefault()) UnloadShader(cityShader);
     cityShader = {};
     storyDB.UnloadDatabaseAssets();
+}
+void PrepareValidationView(Camera3D& camera,int view) {
+    if(worldPedestrians.empty()) return;
+    auto& ped=worldPedestrians[0];
+    ped.modelIndex=1; ped.position={2,0,9}; ped.heading=PI; ped.velocity={0,0,1.4f}; ped.gaitTime=(float)GetTime();
+    camera.position={2,2,5}; camera.target={2,1,9}; hudCamera=camera;
+    storyDB.isHackingActive=view==4;
+    dialogueActive=view==1 || view==2;
+    activePedestrianIndex=0; dialogueSelection=view==2 ? 3 : 0;
+    if(view==3) {ped.fleeing=true; ped.velocity={0,0,4.2f};}
 }

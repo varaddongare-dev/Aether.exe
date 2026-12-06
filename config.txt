@@ -1,0 +1,11 @@
+resolution=3
+fpsCap=0
+vSync=1
+retroCRTFilter=1
+audioStaticNoise=1
+difficulty=0
+subtitles=1
+audioVolumeMenu=59
+audioVolumeChase=50
+audioVolumeSfx=50
+windowMode=1

@@ -1,3 +1,4 @@
+#include "GameUI.hpp"
 #include "SystemOS.hpp"
 #include "HorrorEngine.hpp"
 #include "MysteryDatabase.hpp"
@@ -10,6 +11,8 @@
 
 #include <csignal>
 #include <exception>
+#include <cstring>
+#include "Standalone.hpp"
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall AllocConsole(void);
@@ -115,10 +118,12 @@ static void CustomLogHandler(int logLevel, const char *text, va_list args) {
         crashLogFile << "]: " << formattedText << std::endl;
     }
     // Also output to console for debugging (non-blocking, no main thread lock)
-    TraceLog(logLevel, text);
+    std::fprintf(stderr, "%s\n", formattedText);
 }
 
-int main() {
+int main(int argc,char** argv) {
+    if (!PrepareStandaloneAssets()) return 2;
+    bool smokeTest=argc>1 && strcmp(argv[1],"--smoke-test")==0;
     // Install crash handlers as early as possible so fatal crashes are recorded.
     if (crashLogFile.is_open()) crashLogFile.setf(std::ios::unitbuf);
     InstallCrashHandlers();
@@ -126,7 +131,7 @@ int main() {
 #ifdef _WIN32
     // Attach a companion console for live debug output during freezes/crashes.
     // Best-effort: failures must not crash the game.
-    if (AllocConsole()) {
+    if (false && AllocConsole()) {
         FILE* consoleOut = std::freopen("CONOUT$", "w", stdout);
         FILE* consoleErr = std::freopen("CONOUT$", "w", stderr);
         if (consoleOut && consoleErr) {
@@ -144,6 +149,8 @@ int main() {
         return 1;
     }
 
+    LoadReadableFont();
+    SetExitKey(KEY_NULL);
     SetTraceLogLevel(LOG_NONE);
     // Register custom log handler so all Raylib internal logs go to crash.log
     SetTraceLogCallback(CustomLogHandler);
@@ -181,7 +188,7 @@ int main() {
     InitAudioDevice();
     if (!IsAudioDeviceReady()) {
         TraceLog(LOG_ERROR, "Failed to initialize audio device!");
-        CloseWindow();
+        UnloadReadableFont(); CloseWindow();
         return 1;
     }
 
@@ -210,7 +217,29 @@ int main() {
 
     SetTargetFPS(systemConfig.fpsCap > 0 ? systemConfig.fpsCap : 60);
 
-    while (!WindowShouldClose()) {
+    if(smokeTest) {
+        SetTargetFPS(60);
+        for(int cycle=0;cycle<6;++cycle) {
+            Initialize3DViewport(playerFPSCamera);
+            for(int frame=0;frame<180;++frame) {
+                int view=frame/30;
+                if(frame==0) SetWindowSize(1280,720);
+                if(frame==60) SetWindowSize(640,480);
+                if(frame==120) SetWindowSize(1280,720);
+                ExecuteGameplayFrame(playerFPSCamera,trackingVitals,systemConfig);
+                PrepareValidationView(playerFPSCamera,view);
+                BeginDrawing(); ClearBackground(BLACK);
+                Render3DWorld(playerFPSCamera,trackingVitals);
+                if(view==5) { ClearBackground({8,14,24,255}); RenderInEngineMenus(STATE_MAIN_MENU,systemConfig,0,GetScreenWidth(),GetScreenHeight()); }
+                else Draw2DHeadsUpDisplay(trackingVitals,GetScreenWidth(),GetScreenHeight());
+                EndDrawing();
+                if(cycle==0 && frame%30==20) TakeScreenshot(TextFormat("validation-%d.png",view));
+            }
+            UnloadEngineAudio();
+        }
+        UnloadMusicStream(menuMusic); CloseAudioDevice(); UnloadReadableFont(); CloseWindow(); return 0;
+    }
+    while (activeState != STATE_EXIT && !WindowShouldClose()) {
         // Stream update isolation: menu music only outside gameplay
         if (activeState != STATE_GAMEPLAY) {
             UpdateMusicStream(menuMusic);
@@ -229,9 +258,13 @@ int main() {
         }
 
         // --- TICK PROCESS CONTROLS (INPUT INTERCEPTION) ---
-        // Capture Escape key anywhere to return safely to Main Menu
-        if (IsKeyPressed(KEY_ESCAPE)) {
+#if DEV_BUILD
+        if(IsKeyPressed(KEY_ESCAPE)) { SaveGameConfig(systemConfig); break; }
+#endif
+        // Demo Escape navigates back; explicit Exit always quits.
+        if (IsKeyPressed(KEY_ESCAPE) && !storyDB.isHackingActive) {
             activeState = STATE_MAIN_MENU;
+            EnableCursor();
             menuHoverIndex = 0;
             if (forestWorldSpawned) {
                 UnloadEngineAudio();
@@ -317,6 +350,7 @@ int main() {
                     std::cout << "[STATE] Before transition: MAIN_MENU -> GAMEPLAY" << std::endl;
                     TraceLog(LOG_INFO, "[STATE-BREADCRUMB] Switching to STATE_GAMEPLAY, initializing 3D viewport");
                     StopMusicStream(menuMusic);
+                    trackingVitals = {};
                     Initialize3DViewport(playerFPSCamera);
                     forestWorldSpawned = true;
                     DisableCursor();
@@ -327,7 +361,7 @@ int main() {
                 if (activeState == STATE_MAIN_MENU) {
                     BeginDrawing();
                     ClearBackground(BLACK);
-                    DrawText("AETHER // MAIN MENU", 100, 100, 20, RAYWHITE);
+                    ReadableText("AETHER // MAIN MENU", 100, 100, 20, RAYWHITE);
                     RenderInEngineMenus(activeState, systemConfig, menuHoverIndex, currentWidth, currentHeight);
                     EndDrawing();
                     TraceLog(LOG_INFO, "[MENU] Rendering frame...");
@@ -340,20 +374,6 @@ int main() {
                 // Options menu is a standard, non-blocking per-frame branch:
                 // handle input once, draw once (below), and return to the main loop.
                 UpdateMusicStream(menuMusic); // keep audio stream alive every options frame
-
-                // Conditional ESC navigation based on build type.
-                if (IsKeyPressed(KEY_ESCAPE)) {
-#if DEV_BUILD
-                    std::cout << "[STATE] Before transition: OPTIONS_MENU -> MAIN_MENU (ESC, DEV_BUILD)" << std::endl;
-                    PlayMenuClick();
-                    activeState = STATE_MAIN_MENU;
-                    menuHoverIndex = 0;
-                    std::cout << "[STATE] After transition: now in MAIN_MENU" << std::endl;
-                    break;
-#else
-                    std::cout << "[STATE] ESC blocked in OPTIONS_MENU (DEMO BUILD)" << std::endl;
-#endif
-                }
 
                 // Save button UI/logic: click or press S to save current options and return to main menu.
                 // Mouse is polled every frame in 2D screen-space (Options UI is rendered after any 3D blocks).
@@ -458,9 +478,9 @@ int main() {
             // Draw subtle grid background for boot sequence
             for (int i = 0; i < currentWidth; i += 50) DrawLine(i, 0, i, currentHeight, (Color){ 0, 20, 0, 10 });
             for (int j = 0; j < currentHeight; j += 50) DrawLine(0, j, currentWidth, j, (Color){ 0, 20, 0, 10 });
-            DrawText(">> INITIALIZING AETHER_OS V.06...", 80, currentHeight / 2 - 40, 16, GREEN);
-            if (bootTimer > 1.0f) DrawText(">> CORE MODULES READY FOR SECURE DEPLOYMENT... [OK]", 80, currentHeight / 2 - 10, 14, LIME);
-            if (shaderLoaded) DrawText("[ PRESS ENTER TO ACCREDIT THREAD HOOKS ]", 80, currentHeight / 2 + 40, 12, WHITE);
+            ReadableText(">> INITIALIZING AETHER_OS V.06...", 80, currentHeight / 2 - 40, 16, GREEN);
+            if (bootTimer > 1.0f) ReadableText(">> CORE MODULES READY FOR SECURE DEPLOYMENT... [OK]", 80, currentHeight / 2 - 10, 14, LIME);
+            if (shaderLoaded) ReadableText("[ PRESS ENTER TO ACCREDIT THREAD HOOKS ]", 80, currentHeight / 2 + 40, 12, WHITE);
 
             // --- SHADER LOADING BAR ---
             {
@@ -469,8 +489,8 @@ int main() {
                 int barX = (currentWidth - barW) / 2;
                 int barY = currentHeight / 2 + 80;
                 int percent = (int)(shaderLoadProgress * 100.0f);
-                DrawText("LOADING SHADER: POSTPROCESS.FRAG", barX, barY - 22, 12, LIME);
-                DrawText(shaderLoadStage, barX, barY + barH + 8, 11, WHITE);
+                ReadableText("LOADING SHADER: POSTPROCESS.FRAG", barX, barY - 22, 12, LIME);
+                ReadableText(shaderLoadStage, barX, barY + barH + 8, 11, WHITE);
                 DrawRectangle(barX, barY, barW, barH, (Color){ 0, 30, 0, 255 });
                 DrawRectangle(barX, barY, (int)(barW * shaderLoadProgress), barH, LIME);
                 DrawRectangleLines(barX, barY, barW, barH, GREEN);
@@ -480,7 +500,7 @@ int main() {
                 percentText[1] = (char)('0' + ((percent / 10) % 10));
                 percentText[2] = (char)('0' + (percent % 10));
                 percentText[3] = '%'; percentText[4] = '\0';
-                DrawText(percentText, barX + barW + 10, barY + 2, 12, LIME);
+                ReadableText(percentText, barX + barW + 10, barY + 2, 12, LIME);
             }
         }
         else if (activeState == STATE_MAIN_MENU || activeState == STATE_GRAPHICS_CONFIG || activeState == STATE_OPTIONS_MENU) {
@@ -531,9 +551,11 @@ int main() {
         else if (activeState == STATE_CREDITS) {
             DrawEndCredits(currentWidth, currentHeight);
         }
+        if(activeState!=STATE_GAMEPLAY) SetGameplayAudioActive(false);
         EndDrawing();
     }
 
+    SaveGameConfig(systemConfig);
     if (sceneTarget.id) UnloadRenderTexture(sceneTarget);
 
     // Cleanup shader (only if it was actually loaded during boot)
@@ -546,7 +568,7 @@ int main() {
     }
     UnloadMusicStream(menuMusic);
     CloseAudioDevice();
-    CloseWindow();
+    UnloadReadableFont(); CloseWindow();
 
     return 0;
 }
