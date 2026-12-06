@@ -1,4 +1,5 @@
 #include "SystemOS.hpp"
+#include "BuildInfo.hpp"
 #include "raylib.h"
 #include <cstdio>
 #include <cstring>
@@ -264,6 +265,7 @@ void RenderInEngineMenus(EngineState currentState, const GameConfig& config, int
         Color accent={97,220,204,255};
         DrawRectangle(boxX,boxY,4,boxH,accent);
         ReadableText("AETHER / THE RECKONING",boxX+28,boxY+20,22,RAYWHITE);
+        ReadableText("Build " AETHER_BUILD_VERSION,boxX+28,boxY+48,14,GRAY);
         const char* menuOptions[]={"BEGIN INVESTIGATION","OPTIONS","EXIT"};
         for(int i=0;i<3;++i) {
             int row=boxY+75+i*52;
