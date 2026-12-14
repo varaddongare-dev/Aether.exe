@@ -1,9 +1,0 @@
-C:\Users\varad\OneDrive\Desktop\Git Projects\
-├── Aether.exe             // Will appear here after compiling
-├── main.cpp
-├── SystemOS.hpp / .cpp
-├── HorrorEngine.hpp / .cpp
-├── MysteryDatabase.hpp / .cpp
-└── raylib6/               ◄── The folder you just unzipped here
-    ├── include/           (Contains raylib.h)
-    └── lib/               (Contains libraylib.a)
